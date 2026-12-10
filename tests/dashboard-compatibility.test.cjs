@@ -30,8 +30,7 @@ const logic = (code) => clean(parse(code));
 const unchanged = [
   'identity_',
   'calendarList_',
-  'schoolId_',
-  'ensureSchoolSubscribed_',
+  // Source lookup and default color intentionally changed; tested below.
   'sources_',
   'activate_',
   'refreshNow',
@@ -76,7 +75,72 @@ const config = (ctx) =>
 const a = config(before),
   b = config(after);
 delete a.developerEmail;
-assert.deepEqual(b, a, 'Only developer email config may change');
+assert.equal(b.schoolCalendarId,
+  '95n5nrc23q8bc6225goglu7j0unei3f8@import.calendar.google.com',
+  'Expected the explicitly approved All School Events source');
+delete a.schoolCalendarId;
+delete b.schoolCalendarId;
+assert.deepEqual(b, a, 'Only developer email and approved source ID may change');
+
+// Check the intentional source changes by behavior, not by ignoring them.
+const configuredId = vm.runInContext('SCHOOL.schoolCalendarId', after);
+for (const name of ['All LFA Events', 'All School Events', ' ALL SCHOOL EVENTS ']) {
+  assert.equal(after.schoolId_([{id:'alternate',summary:name}]), 'alternate');
+  assert.equal(after.schoolId_([{id:'alternate',summaryOverride:name}]), 'alternate');
+}
+assert.equal(after.schoolId_([
+  {id:'alternate',summary:'All School Events'}, {id:configuredId}
+]), configuredId, 'Configured ID must take priority');
+assert.equal(after.schoolId_([{id:'other',summary:'Unrelated calendar'}]), configuredId);
+assert.throws(() => after.schoolId_([
+  {id:'a',summary:'All LFA Events'}, {id:'b',summary:'All School Events'}
+]), /More than one/, 'Ambiguous school sources must fail');
+
+let schoolEntry = {id:configuredId,accessRole:'reader',selected:true,hidden:false,backgroundColor:'#123456'};
+const subscriptions = [], schoolPatches = [];
+let readError = null;
+after.Calendar = {CalendarList:{
+  get(id) {
+    assert.equal(id,configuredId);
+    if (readError) throw readError;
+    return schoolEntry;
+  },
+  insert(value,options) {
+    subscriptions.push({value:JSON.parse(JSON.stringify(value)),options});
+    return schoolEntry = {...value,accessRole:'reader'};
+  },
+  patch(value,id) {schoolPatches.push({value,id});}
+}};
+assert.equal(after.ensureSchoolSubscribed_(),configuredId);
+assert.equal(subscriptions.length,0);
+assert.equal(schoolPatches.length,0,'An existing selected calendar must not be patched');
+schoolEntry.selected=false;
+after.ensureSchoolSubscribed_();
+assert.equal(schoolPatches.length,1);
+assert.equal(schoolPatches[0].value.selected,true);
+assert.equal(schoolPatches[0].value.hidden,false);
+assert.ok(!('backgroundColor' in schoolPatches[0].value),'Preserve user color');
+assert.ok(!('foregroundColor' in schoolPatches[0].value),'Preserve user text color');
+schoolEntry.accessRole='freeBusyReader';
+assert.throws(()=>after.ensureSchoolSubscribed_(),/event details/);
+readError=new Error('403 Forbidden');
+assert.throws(()=>after.ensureSchoolSubscribed_(),/Cannot access/);
+assert.equal(subscriptions.length,0,'Do not insert after a permission error');
+readError=new Error('404 Not Found');
+assert.equal(after.ensureSchoolSubscribed_(),configuredId);
+assert.equal(subscriptions.length,1);
+assert.equal(subscriptions[0].value.id,configuredId);
+assert.equal(subscriptions[0].value.summaryOverride,'All School Events');
+assert.equal(subscriptions[0].value.backgroundColor,'#8E24AA');
+assert.equal(subscriptions[0].value.foregroundColor,'#FFFFFF');
+assert.equal(subscriptions[0].options.colorRgbFormat,true);
+readError=null;
+schoolEntry.backgroundColor='#FF0000';
+const previousPatches=schoolPatches.length;
+after.ensureSchoolSubscribed_();
+assert.equal(subscriptions.length,1,'Do not duplicate the subscription');
+assert.equal(schoolPatches.length,previousPatches,'Do not overwrite a later user color');
+console.log('PASS School source names, ID priority, ambiguity, access checks, purple default and preserved user colors.');
 // Compare the actual write/reconciliation and checkpoint code, not just helpers.
 function writes(code) {
   const body = parse(code).body.find(
@@ -111,7 +175,7 @@ assert.deepEqual(
   'Calendar write ordering, reconciliation, limits or checkpoints changed'
 );
 console.log(
-  'PASS 36 production helpers, population configuration, calendar writes and checkpoint logic match the pre-dashboard version.'
+  'PASS 34 unchanged production helpers, population configuration, calendar writes and checkpoints match the pre-dashboard version; source changes have separate behavior checks.'
 );
 // Reuse the fake Calendar infrastructure, not the tests, to run both complete
 // implementations through identical real activate/sync calls.
@@ -121,6 +185,12 @@ let harness = fs.readFileSync(
 );
 harness = harness.slice(0, harness.indexOf('// BEGIN REGRESSION TESTS'));
 function instance(code, broken = false) {
+  // Compare algorithms against the same source calendar. The approved source
+  // ID change is asserted above; these scenarios do not simulate migrating feeds.
+  code = code.replace(
+    /schoolCalendarId:\s*['"][^'"]+['"]/,
+    'schoolCalendarId: ' + JSON.stringify(configuredId)
+  );
   const sandbox = {
     require,
     __dirname,
@@ -308,3 +378,4 @@ console.log(
     'PASS Switching versions during partial setup resumes existing progress without duplicate blocks and sends one teacher completion email.'
   );
 }
+

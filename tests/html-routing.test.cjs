@@ -17,12 +17,15 @@ const clean = (node) =>
       ['start', 'end', 'raw'].includes(key) ? undefined : value
     )
   );
+// Source selection and first-subscription color are behavior-tested in
+// dashboard-compatibility.test.cjs. Keep all other backend comparisons strict.
 const withoutPage = (code) =>
   clean(
     parse(code).body.filter((node) => {
       if (
         node.type === 'FunctionDeclaration' &&
-        ['doGet', 'monitor_', 'getAdminStatus', 'safeMonitorRecord_'].includes(
+        ['doGet', 'monitor_', 'getAdminStatus', 'safeMonitorRecord_',
+          'schoolId_', 'ensureSchoolSubscribed_'].includes(
           node.id.name
         )
       )
@@ -31,15 +34,26 @@ const withoutPage = (code) =>
         node.type === 'VariableDeclaration' &&
         node.declarations.some((d) => d.id.name === 'WEB_HTML')
       );
+    }).map((node) => {
+      if (node.type === 'VariableDeclaration') {
+        node.declarations.forEach((declaration) => {
+          if (declaration.id.name === 'SCHOOL') {
+            declaration.init.properties = declaration.init.properties.filter(
+              (property) => property.key.name !== 'schoolCalendarId'
+            );
+          }
+        });
+      }
+      return node;
     })
   );
 assert.deepEqual(
   withoutPage(current),
   withoutPage(previous),
-  'The cleanup must not change any non-page backend logic'
+  'Unapproved non-page backend logic changed'
 );
 console.log(
-  'PASS All calendar/backend logic outside HTML loading and admin reporting matches the dashboard version before formatting.'
+  'PASS Backend outside page loading, admin reporting and separately tested school-calendar changes matches the formatting baseline.'
 );
 
 const oldContext = vm.createContext({});
