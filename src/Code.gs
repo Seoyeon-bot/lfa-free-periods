@@ -11,11 +11,10 @@ Keep the Calendar API enabled and deploy as the user accessing the app.
 
 /** Deploy as USER ACCESSING the web app; restrict access to LFA domain. */
 const SCHOOL = {
-  /**
-  schoolCalendarId:
-    'c_a9d5ef06f53dfbf186ad78027c1432d2c21ae9c09815c0ee316854dc2193f15d@group.calendar.google.com',
-  **/
-
+ 
+  // schoolCalendarId:
+  //  'c_a9d5ef06f53dfbf186ad78027c1432d2c21ae9c09815c0ee316854dc2193f15d@group.calendar.google.com',
+  
   schoolCalendarId:
   '95n5nrc23q8bc6225goglu7j0unei3f8@import.calendar.google.com',
   allowedDomain: 'lfanet.org',
