@@ -11,8 +11,13 @@ Keep the Calendar API enabled and deploy as the user accessing the app.
 
 /** Deploy as USER ACCESSING the web app; restrict access to LFA domain. */
 const SCHOOL = {
+  /**
   schoolCalendarId:
     'c_a9d5ef06f53dfbf186ad78027c1432d2c21ae9c09815c0ee316854dc2193f15d@group.calendar.google.com',
+  **/
+
+  schoolCalendarId:
+  '95n5nrc23q8bc6225goglu7j0unei3f8@import.calendar.google.com',
   allowedDomain: 'lfanet.org',
   adminEmails: ['seoyeon.choi@lfanet.org'],
   lightGray: '#E6E6E6',
@@ -118,8 +123,10 @@ function schoolId_(all) {
   if (all.some((c) => c.id === SCHOOL.schoolCalendarId))
     return SCHOOL.schoolCalendarId;
   const matches = all.filter((c) =>
-    [c.summary, c.summaryOverride].some(
-      (name) => (name || '').trim().toLowerCase() === 'all lfa events'
+    [c.summary, c.summaryOverride].some((name) =>
+      ['all lfa events', 'all school events'].includes(
+        (name || '').trim().toLowerCase()
+      )
     )
   );
   if (matches.length === 1) return matches[0].id;
@@ -142,11 +149,17 @@ function ensureSchoolSubscribed_() {
         'Cannot access the LFA letter-day calendar. Ask its owner to share it with your LFA account.'
       );
     try {
-      entry = Calendar.CalendarList.insert({
-        id: id,
-        selected: true,
-        hidden: false
-      });
+      entry = Calendar.CalendarList.insert(
+        {
+          id: id,
+          selected: true,
+          hidden: false,
+          summaryOverride: 'All School Events',
+          backgroundColor: '#8E24AA',
+          foregroundColor: '#FFFFFF'
+        },
+        { colorRgbFormat: true }
+      );
     } catch (insertError) {
       if (
         /\b409\b|already exists|duplicate/i.test(
@@ -164,8 +177,12 @@ function ensureSchoolSubscribed_() {
     throw new Error(
       'The LFA letter-day calendar must be shared with permission to see event details. Busy-only access cannot identify letter days.'
     );
-  if (entry.selected !== true || entry.hidden === true)
-    Calendar.CalendarList.patch({ selected: true, hidden: false }, id);
+  if (entry.selected !== true || entry.hidden === true) {
+      Calendar.CalendarList.patch(
+        { selected: true, hidden: false },
+        id
+      );
+  }
   return id;
 }
 
