@@ -10,7 +10,8 @@ const previous = fs.readFileSync(
   path.join(__dirname, 'fixtures/pre-readable-Code.gs.txt'),
   'utf8'
 );
-const parse = (code) => acorn.parse(code, { ecmaVersion: 2022 });
+const stripDiagnostics = require('./helpers/strip-diagnostics.cjs');
+const parse = (code) => stripDiagnostics(acorn.parse(code, { ecmaVersion: 2022 }));
 const clean = (node) =>
   JSON.parse(
     JSON.stringify(node, (key, value) =>
@@ -125,3 +126,4 @@ assert.throws(() => context.doGet(), /LFA/);
 console.log(
   'PASS Normal users load Index.html; only the approved admin can load Admin.html; non-LFA users are rejected.'
 );
+

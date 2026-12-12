@@ -81,3 +81,4 @@ test('workflow deployment depends on passing tests and is restricted to main', (
   assert.match(yaml, /if: always\(\)/);
   assert.ok(!yaml.includes('pull_request_target'));
 });
+

@@ -162,3 +162,4 @@ assert.ok(
 console.log(
   'PASS The application has one email call: the authenticated teacher completion email, with no personal-address recipient, CC, BCC, or developer alert.'
 );
+

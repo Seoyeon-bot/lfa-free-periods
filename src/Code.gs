@@ -242,12 +242,15 @@ function activate(email) {
   const actual = identity_();
   if (typeof email !== 'string' || email.trim().toLowerCase() !== actual)
     throw new Error('Use the email of your signed-in LFA Google account.');
+  const diagnosticRun = diagnosticBegin_('activate');
   monitor_('requested', 'Setup requested');
   try {
     return activate_(email);
   } catch (error) {
     monitor_('error', 'Activation / initial update', error);
     throw error;
+  } finally {
+    diagnosticFinish_(diagnosticRun);
   }
 }
 
@@ -256,22 +259,22 @@ function activate_(email) {
   const actual = identity_();
   if (typeof email !== 'string' || email.trim().toLowerCase() !== actual)
     throw new Error('Use the email of your signed-in LFA Google account.');
-  ensureSchoolSubscribed_();
+  diagnosticStep_('Checking school-calendar access', () => ensureSchoolSubscribed_());
   const p = PropertiesService.getUserProperties(),
     outputId = p.getProperty('OUTPUT_CALENDAR_ID');
-  const sources = sources_();
+  const sources = diagnosticStep_('Reading selected calendars', () => sources_());
   const schoolId = schoolId_();
   const start = new Date(),
     end = new Date(+start + 86400000);
-  readCalendar_(schoolId, start, end, 'All LFA Events');
-  sources.forEach((source) => sourceEvents_(source, start, end));
+  diagnosticStep_('Reading letter-day calendar', () => readCalendar_(schoolId, start, end, 'All LFA Events'));
+  diagnosticStep_('Checking availability', () => sources.forEach((source) => sourceEvents_(source, start, end)));
   const lock = LockService.getUserLock();
   if (!lock.tryLock(1000)) return busyResponse_();
   try {
     p.setProperty('ACCOUNT_EMAIL', actual);
-    const output = outputCalendar_();
-    color_(output);
-    installTriggers_([schoolId_()].concat(sources.map((c) => c.id)));
+    const output = diagnosticStep_('Preparing output calendar', () => outputCalendar_());
+    diagnosticStep_('Preparing output calendar', () => color_(output));
+    diagnosticStep_('Installing automatic triggers', () => installTriggers_([schoolId_()].concat(sources.map((c) => c.id))));
     p.setProperty('ENABLED', 'yes');
   } finally {
     lock.releaseLock();
@@ -331,7 +334,7 @@ function pauseUpdates() {
 }
 
 // Process one date range, save progress, and leave the rest for the next run.
-function syncFreePeriods() {
+function syncFreePeriods(e) {
   const startedAt = Date.now();
   const p = PropertiesService.getUserProperties();
   if (p.getProperty('ENABLED') !== 'yes')
@@ -344,6 +347,7 @@ function syncFreePeriods() {
   }
   const lock = LockService.getUserLock();
   if (!lock.tryLock(1000)) return busyResponse_();
+  const diagnosticRun = diagnosticBegin_('syncFreePeriods', e);
   let stage = 'Preparing calendars';
   try {
     monitor_('running', stage);
@@ -374,9 +378,9 @@ function syncFreePeriods() {
     }
     if (!p.getProperty('OUTPUT_CALENDAR_ID'))
       throw new Error('Open the website and enable free periods.');
-    const sources = sources_(),
+    const sources = diagnosticStep_('Reading selected calendars', () => sources_()),
       schoolId = schoolId_();
-    installTriggers_([schoolId].concat(sources.map((c) => c.id)));
+    diagnosticStep_('Installing automatic triggers', () => installTriggers_([schoolId].concat(sources.map((c) => c.id))));
     const today = Utilities.formatDate(
       new Date(),
       SCHOOL.timezone,
@@ -664,6 +668,7 @@ function syncFreePeriods() {
     monitor_(issue.retryable ? 'retrying' : 'error', stage, error);
     throw error;
   } finally {
+    diagnosticFinish_(diagnosticRun);
     lock.releaseLock();
   }
 }
@@ -1293,6 +1298,7 @@ function installTriggers_(sourceIds) {
         p.setProperty(key, String(now + 6 * 60 * 60 * 1000));
       }
     });
+  diagnosticVerifyTriggers_();
 }
 
 function notFound_(error) {
@@ -1392,6 +1398,8 @@ function monitor_(state, stage, error, skipped) {
     const d = parse('LAST_DIAGNOSTICS'),
       scan = parse('FULL_SCAN_STATE');
     const issue = error ? classifyFailure_(error) : parse('LAST_ISSUE');
+    const diagnostic = diagnosticReport_(old, state, stage, error);
+    stage = diagnostic.failureStage || stage;
     const academic = academicWindow_(
       Utilities.formatDate(new Date(), SCHOOL.timezone, 'yyyy-MM-dd')
     );
@@ -1403,6 +1411,7 @@ function monitor_(state, stage, error, skipped) {
       p.getProperty('OUTPUT_CALENDAR_ID');
     const completed = p.getProperty('FULL_SYNC_COMPLETE') === setupKey;
     const record = {
+      diagnostic: diagnostic,
       email: email,
       firstSeen: old.firstSeen || now,
       updatedAt: now,
@@ -1450,11 +1459,14 @@ function monitor_(state, stage, error, skipped) {
                   String((error && (error.message || error)) || '')
                 )
               ? 'trigger_service'
-              : issue.category,
+              : /server error occurred/i.test(String((error && (error.message || error)) || ''))
+                ? 'temporary_service'
+                : issue.category,
         message:
           state === 'stalled'
             ? 'Read/calculation work used the work budget; pending calendar changes were not written.'
             : issue.message,
+        technical: error ? diagnosticTechnical_(error) : null,
         code: error
           ? (String(error.message || error).match(
               /\b(400|401|403|404|409|429|500|502|503|504)\b/
@@ -1463,7 +1475,7 @@ function monitor_(state, stage, error, skipped) {
       };
     }
     // Preserve the last failure after recovery so the admin can trace it.
-    if (old.state !== state || state === 'requested' || error) {
+    if (old.state !== state || old.stage !== stage || state === 'requested' || error) {
       record.history.unshift({ at: now, state: state, stage: stage });
       record.history = record.history.slice(0, 6);
     }
@@ -1515,6 +1527,15 @@ function getAdminStatus() {
         );
         row.attention = ['error', 'stalled'].includes(row.state);
         row.displayState = row.state;
+        const recovered = row.lastIssue && row.lastSuccessfulCheck &&
+          Date.parse(row.lastSuccessfulCheck) > Date.parse(row.lastIssue.at);
+        row.recoveredAt = recovered ? row.lastSuccessfulCheck : null;
+        row.health = recovered ? 'Recovered after error' :
+          row.attention ? 'Needs attention' :
+          row.state === 'retrying' ? 'Waiting to retry' :
+          row.state === 'running' ? 'Running' : 'No active issue recorded';
+        if (recovered && !['error', 'stalled'].includes(row.state)) row.displayState = row.health;
+        row.nextAction = diagnosticNextAction_(row);
         if (row.state === 'running' && row.ageMinutes > 10) {
           row.displayState = 'No recent heartbeat';
           row.attention = true;
@@ -1525,6 +1546,10 @@ function getAdminStatus() {
         ) {
           row.displayState = 'No recent check';
           row.attention = true;
+        }
+        if (row.attention && /No recent/.test(row.displayState)) {
+          row.health = row.displayState;
+          row.nextAction = 'Inspect Apps Script Executions at the last run start time. A missing report does not establish the cause.';
         }
         // A stale heartbeat is a symptom, not proof of a timeout or its cause.
         users.push(row);
@@ -1578,7 +1603,12 @@ function safeMonitorRecord_(raw) {
       'Finished current date range',
       'Waiting for scheduled retry',
       'Automatic updates paused',
-      'Checking account'
+      'Checking account',
+      'Checking school-calendar access',
+      'Reading selected calendars',
+      'Checking availability',
+      'Preparing output calendar',
+      'Installing automatic triggers'
     ];
     return stages.includes(text) ? text : 'Processing update';
   };
@@ -1603,6 +1633,7 @@ function safeMonitorRecord_(raw) {
         ? value.category
         : 'update_failure';
     issue = {
+      technical: diagnosticSafeTechnical_(value.technical),
       at: stamp(value.at),
       stage: stage(value.stage),
       category: category,
@@ -1628,6 +1659,7 @@ function safeMonitorRecord_(raw) {
     'Not sent yet'
   ];
   return {
+    diagnostic: diagnosticSafeReport_(raw.diagnostic),
     email:
       typeof raw.email === 'string' && /^[^\s@]+@lfanet\.org$/.test(raw.email)
         ? raw.email
@@ -1669,4 +1701,150 @@ function safeMonitorRecord_(raw) {
         stage: stage(item.stage)
       }))
   };
+}
+
+// Diagnostics are best-effort only: reporting must never change sync outcomes.
+// Change this label when releasing source so reported lines can be matched to it.
+const DIAGNOSTIC_BUILD = 'admin-diagnostics-2026-12-12-v1';
+let diagnosticCurrent_ = null;
+function diagnosticBegin_(fn, event) {
+  try {
+    diagnosticCurrent_ = {
+      id: Utilities.getUuid(), functionName: fn,
+      startedAt: new Date().toISOString(), finishedAt: null,
+      triggerId: diagnosticId_(event && event.triggerUid),
+      failureStage: null, failed: false
+    };
+    return diagnosticCurrent_;
+  } catch (ignore) { diagnosticCurrent_ = null; return null; }
+}
+function diagnosticId_(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value) ? value : null;
+}
+function diagnosticStep_(stage, action) {
+  monitor_('running', stage);
+  try { return action(); }
+  catch (error) {
+    // Keep the earliest operation that caught the error, even if outer catches
+    // later report a generic activation stage. Never attach private text.
+    if (diagnosticCurrent_ && !diagnosticCurrent_.failureStage)
+      diagnosticCurrent_.failureStage = stage;
+    if (stage === 'Installing automatic triggers') {
+      try {
+        PropertiesService.getUserProperties().setProperty('DIAGNOSTIC_TRIGGERS',
+          JSON.stringify({status:'installation_failed', checkedAt:new Date().toISOString(), clockIds:[], watchCount:null}));
+      } catch (ignore) {}
+    }
+    throw error;
+  }
+}
+function diagnosticFinish_(run) {
+  try {
+    if (!run || run !== diagnosticCurrent_) return;
+    run.finishedAt = new Date().toISOString();
+    const email = Session.getEffectiveUser().getEmail().toLowerCase();
+    const shared = PropertiesService.getScriptProperties();
+    const old = JSON.parse(shared.getProperty('MONITOR_V1_' + email) || '{}');
+    monitor_(old.state || 'unknown', old.stage || 'Processing update');
+  } catch (ignore) {}
+}
+function diagnosticVerifyTriggers_() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    const clocks = triggers.filter(t => t.getHandlerFunction() === 'syncFreePeriods');
+    const clockIds = clocks.map(t => typeof t.getUniqueId === 'function' ? diagnosticId_(String(t.getUniqueId())) : null).filter(Boolean).slice(0,3);
+    PropertiesService.getUserProperties().setProperty('DIAGNOSTIC_TRIGGERS', JSON.stringify({
+      status: clocks.length ? 'verified_installed' : 'not_found',
+      checkedAt:new Date().toISOString(), clockIds:clockIds,
+      watchCount:triggers.filter(t => t.getHandlerFunction() === 'calendarChanged').length
+    }));
+  } catch (ignore) {
+    // Keep the previous verification time; never claim a current verification.
+  }
+}
+function diagnosticTechnical_(error) {
+  // Discard the message, URLs, file paths and unknown function names entirely.
+  const frames = [];
+  const allowed = ['activate','activate_','refreshNow','syncFreePeriods','installTriggers_',
+    'ensureSchoolSubscribed_','schoolId_','sources_','sourceEvents_','readCalendar_',
+    'events_','outputCalendar_','ensureOutputListed_','color_','plan_','bellSchedule_',
+    'syncWindow_','calendarChanged','notifySetupComplete_','identity_','at_',
+    'diagnosticStep_','diagnosticVerifyTriggers_'];
+  String(error && error.stack || '').split('\n').slice(0,40).forEach(line => {
+    const match = line.match(/^\s*at\s+([A-Za-z_$][\w$]*)\s*\((Code(?:\.gs)?):(\d+)(?::(\d+))?\)\s*$/);
+    if (!match || !allowed.includes(match[1]) || frames.length >= 6) return;
+    frames.push({functionName:match[1], file:'Code.gs', line:Number(match[3]), column:match[4] ? Number(match[4]) : null});
+  });
+  return {build:DIAGNOSTIC_BUILD, frames:frames,
+    runId:diagnosticCurrent_ ? diagnosticCurrent_.id : null,
+    startedAt:diagnosticCurrent_ ? diagnosticCurrent_.startedAt : null,
+    entryFunction:diagnosticCurrent_ ? diagnosticCurrent_.functionName : null
+  };
+}
+function diagnosticSafeTechnical_(value) {
+  if (!value || typeof value !== 'object') return null;
+  // Reuse the same strict parser on older/tampered stored reports.
+  const lines = (Array.isArray(value.frames) ? value.frames : []).slice(0,6).map(frame => {
+    if (!frame || frame.file !== 'Code.gs' || !Number.isInteger(frame.line) || frame.line < 1 || frame.line > 100000) return '';
+    const column = Number.isInteger(frame.column) && frame.column > 0 && frame.column < 100000 ? ':' + frame.column : '';
+    return 'at ' + String(frame.functionName) + ' (Code.gs:' + frame.line + column + ')';
+  });
+  const safe = diagnosticTechnical_({stack:lines.join('\n')});
+  safe.runId = diagnosticId_(value.runId);
+  safe.startedAt = typeof value.startedAt === 'string' && /^\d{4}-\d{2}-\d{2}T[0-9:.]+Z$/.test(value.startedAt) && Number.isFinite(Date.parse(value.startedAt)) ? value.startedAt : null;
+  safe.entryFunction = ['activate','syncFreePeriods'].includes(value.entryFunction) ? value.entryFunction : null;
+  safe.build = value.build === DIAGNOSTIC_BUILD ? value.build : 'Earlier or unknown build';
+  return safe;
+}
+function diagnosticSafeReport_(value) {
+  value = value && typeof value === 'object' ? value : {};
+  const stamp = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T[0-9:.]+Z$/.test(v) && Number.isFinite(Date.parse(v)) ? v : null;
+  const triggers = value.triggers || {};
+  return {
+    build: value.build === DIAGNOSTIC_BUILD ? value.build : 'Earlier or unknown build',
+    runId:diagnosticId_(value.runId),
+    functionName:['activate','syncFreePeriods'].includes(value.functionName) ? value.functionName : null,
+    startedAt:stamp(value.startedAt), finishedAt:stamp(value.finishedAt),
+    triggerId:diagnosticId_(value.triggerId),
+    consecutiveFailures:Number.isInteger(value.consecutiveFailures) && value.consecutiveFailures >= 0 ? Math.min(value.consecutiveFailures,999) : 0,
+    triggers:{
+      status:['verified_installed','installation_failed','not_found'].includes(triggers.status) ? triggers.status : 'not_verified',
+      checkedAt:stamp(triggers.checkedAt),
+      clockIds:(Array.isArray(triggers.clockIds) ? triggers.clockIds : []).slice(0,3).map(diagnosticId_).filter(Boolean),
+      watchCount:Number.isInteger(triggers.watchCount) && triggers.watchCount >= 0 ? Math.min(triggers.watchCount,20) : null
+    }
+  };
+}
+function diagnosticReport_(old, state, stage, error) {
+  const run = diagnosticCurrent_;
+  let triggers;
+  try { triggers = JSON.parse(PropertiesService.getUserProperties().getProperty('DIAGNOSTIC_TRIGGERS') || 'null'); } catch (ignore) {}
+  const result = Object.assign({}, old.diagnostic || {}, run ? {
+    build:DIAGNOSTIC_BUILD, runId:run.id, functionName:run.functionName,
+    startedAt:run.startedAt, finishedAt:run.finishedAt, triggerId:run.triggerId
+  } : {});
+  if (triggers) result.triggers = triggers;
+  if (error) {
+    // Outer activation catches should not count the same nested error twice.
+    if (!run || !run.failed) result.consecutiveFailures = (result.consecutiveFailures || 0) + 1;
+    if (run) run.failed = true;
+  } else if (['idle','in_progress'].includes(state) && (!run || !run.failed)) {
+    result.consecutiveFailures = 0;
+  }
+  const safe = diagnosticSafeReport_(result);
+  if (error && run && run.failureStage) safe.failureStage = run.failureStage;
+  return safe;
+}
+function diagnosticNextAction_(row) {
+  if (row.recoveredAt && !['error','stalled'].includes(row.state))
+    return row.setupCompleted ? 'A later check succeeded. Review skipped dates if needed.' : 'A later check succeeded; initial setup is still unfinished.';
+  if (!row.lastIssue) return row.enabled ? 'No action indicated by the latest report.' : 'Ask the teacher to open the app and enable setup.';
+  switch (row.lastIssue.category) {
+    case 'access': return 'Ask the teacher to open the app and review authorization and school-calendar access.';
+    case 'missing_calendar': return 'Ask the teacher to verify the required calendar is available in their account.';
+    case 'trigger_service': return 'Check the trigger verification below. If no automatic trigger is verified, ask the teacher to reopen the app and start setup again.';
+    case 'temporary_service': case 'rate_limit': return row.enabled && row.retryAt > Date.now() && row.diagnostic.triggers.status === 'verified_installed' ? 'A retry delay is recorded and a trigger was verified at the time shown. Check for a later successful run.' : 'Check the trigger status and later runs; an automatic retry is not confirmed.';
+    case 'work_budget': return 'Inspect the last stage and run duration. Repeated no-progress checks need investigation.';
+    default: return 'Inspect Apps Script Executions using the run start time and function below. The cause is not identified.';
+  }
 }

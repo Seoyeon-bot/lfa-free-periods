@@ -26,7 +26,8 @@ const clean = (node) =>
       ['start', 'end', 'raw'].includes(key) ? undefined : value
     )
   );
-const logic = (code) => clean(parse(code));
+const stripDiagnostics = require('./helpers/strip-diagnostics.cjs');
+const logic = (code) => clean(stripDiagnostics(parse(code))); 
 const unchanged = [
   'identity_',
   'calendarList_',
@@ -378,4 +379,5 @@ console.log(
     'PASS Switching versions during partial setup resumes existing progress without duplicate blocks and sends one teacher completion email.'
   );
 }
+
 

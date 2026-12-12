@@ -88,7 +88,7 @@
         Processing status for each signed-in account. “Full-year pass completed”
         means all date ranges were processed, including any skipped dates; it
         does not verify that every expected free period is correct. No event
-        titles are recorded.
+        titles are recorded. Technical details show safe function names and code locations when Google supplies them. A successful check does not mean initial setup is complete.
       </p>
       <nav>
         <input
@@ -99,6 +99,7 @@
           <option value="all">All accounts</option>
           <option value="attention">Needs attention</option>
           <option value="unfinished">Initial setup unfinished</option>
+          <option value="recovered">Recovered after error</option>
           <option value="complete">Full-year pass completed</option></select
         ><button id="refresh">Refresh</button>
       </nav>
@@ -152,7 +153,8 @@
             (filter === 'all' ||
               (filter === 'attention' && u.attention) ||
               (filter === 'unfinished' && !u.setupCompleted) ||
-              (filter === 'complete' && u.setupCompleted))
+              (filter === 'complete' && u.setupCompleted) ||
+              (filter === 'recovered' && u.recoveredAt))
         );
         selected.forEach((u) => {
           const tr = document.createElement('tr');
@@ -178,6 +180,8 @@
           const state = add(tr, 'td', '');
           add(state, 'strong', u.displayState);
           add(state, 'div', u.stage);
+          if (u.recoveredAt) add(state, 'small', 'Recovered after error: ' + when(u.recoveredAt));
+          add(state, 'div', u.nextAction || 'Review the latest report.');
           add(state, 'small', 'Last report: ' + when(u.updatedAt));
           add(
             state,
@@ -219,7 +223,7 @@
             progress,
             'div',
             'Last batch pending changes: ' +
-              (u.pending === null ? 'Unknown' : u.pending)
+              (u.pending == null ? 'Not available yet' : u.pending)
           );
           add(
             progress,
@@ -271,6 +275,36 @@
           (u.history || []).forEach((h) =>
             lines.push(when(h.at) + ' · ' + h.state + ' · ' + h.stage)
           );
+          const diagnostic = u.diagnostic || {};
+          const triggers = diagnostic.triggers || {};
+          lines.push(
+            'Source build: ' + (diagnostic.build || 'Unknown'),
+            'Run tracking ID (not a Google execution ID): ' + (diagnostic.runId || 'Not recorded'),
+            'Entry function: ' + (diagnostic.functionName || 'Not recorded'),
+            'Run started: ' + when(diagnostic.startedAt),
+            'Run finished: ' + when(diagnostic.finishedAt),
+            'Trigger that started this run: ' + (diagnostic.triggerId || 'Not recorded / manual run'),
+            'Consecutive recorded failures: ' + (diagnostic.consecutiveFailures || 0),
+            'Trigger verification: ' + (triggers.status || 'not_verified'),
+            'Last trigger verification attempt: ' + when(triggers.checkedAt),
+            'Automatic update trigger IDs: ' + ((triggers.clockIds || []).join(', ') || 'Not recorded'),
+            'Calendar-change watch count: ' + (triggers.watchCount == null ? 'Not recorded' : triggers.watchCount),
+            'Retry not before: ' + (u.retryAt ? when(Number(u.retryAt)) : 'No delay recorded; retry is not confirmed')
+          );
+          const technical = u.lastIssue && u.lastIssue.technical;
+          lines.push('Failure source build: ' + (technical ? technical.build : 'Not recorded'));
+          if (technical) lines.push(
+            'Failed run tracking ID: ' + (technical.runId || 'Not recorded'),
+            'Failed run started: ' + when(technical.startedAt),
+            'Failed entry function: ' + (technical.entryFunction || 'Not recorded')
+          );
+          if (technical && technical.frames && technical.frames.length) {
+            lines.push('Safe code locations (from the reported error):');
+            technical.frames.forEach(frame => lines.push(
+              frame.functionName + ' — ' + frame.file + ':' + frame.line +
+              (frame.column ? ':' + frame.column : '')
+            ));
+          } else lines.push('Code location unavailable. Google may not have supplied a supported stack trace.');
           add(details, 'pre', lines.join('\n'));
         });
         if (!selected.length) {
@@ -312,3 +346,4 @@
     </script>
   </body>
 </html>
+

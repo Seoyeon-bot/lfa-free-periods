@@ -843,3 +843,4 @@ function getAdminStatus() {
   users.sort((a,b)=>Number(b.attention)-Number(a.attention) || a.email.localeCompare(b.email));
   return {generatedAt:new Date(now).toISOString(),users:users};
 }
+
